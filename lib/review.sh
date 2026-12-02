@@ -72,7 +72,8 @@ verdict_color() {
 # sanitize_display < in > out — make untrusted text safe for a terminal/pager:
 # drops OSC (clipboard/title/hyperlink) and other non-colour escape sequences,
 # SGR sequences that use the conceal attribute (8), and control characters
-# other than tab and newline. Plain colours survive so diffs stay readable.
+# other than tab and newline, and C1 controls (UTF-8 U+0080-U+009F, e.g. the
+# one-character CSI). Plain colours survive so diffs stay readable.
 sanitize_display() {
     perl -pe '
         s/\e\][^\a\e]*(?:\a|\e\\)?//g;
@@ -80,12 +81,13 @@ sanitize_display() {
         s/\e\[[0-9;?]*[A-Za-ln-z]//g;
         s/\e(?!\[[0-9;]*m)//g;
         s/[\x00-\x08\x0b-\x1a\x1c-\x1f\x7f]//g;
+        s/\xc2[\x80-\x9f]//g;
     '
 }
 
 # strip_ansi < in > out — plain text for the model.
 strip_ansi() {
-    perl -pe 's/\e\][^\a\e]*(?:\a|\e\\)?//g; s/\e\[[0-9;?]*[A-Za-z]//g; s/[\x00-\x08\x0b-\x1f\x7f]//g'
+    perl -pe 's/\e\][^\a\e]*(?:\a|\e\\)?//g; s/\e\[[0-9;?]*[A-Za-z]//g; s/[\x00-\x08\x0b-\x1f\x7f]//g; s/\xc2[\x80-\x9f]//g'
 }
 
 # cap_bytes FILE MAX — truncate FILE to MAX bytes in place, appending a notice.

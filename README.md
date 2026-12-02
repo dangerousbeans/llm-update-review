@@ -62,6 +62,8 @@ For flatpak, run `flatpak-llm-update` in place of `flatpak update`. Optionally a
 | `PARU_LLM_MAX_DIFF` | `200000` | bytes of diff the model sees (the rest is marked unreviewed) |
 | `FLATPAK_LLM_MAX_DIFF` | `60000` | bytes of manifest diff per item |
 | `LLM_REVIEW_TIMEOUT` | `180` | seconds before a review is abandoned and shown as failed |
+| `PARU_LLM_CLONE_DIR` | `CloneDir` from paru.conf, else `~/.cache/paru/clone` | where paru keeps its AUR clones, for the update context |
+| `PARU_LLM_CTX_MAX` | `40000` | characters of history diff per package in the update context |
 
 ```sh
 PARU_LLM_REVIEW=0 paru -Syu        # no review this time
@@ -95,6 +97,14 @@ If a review fails (timeout, quota, auth), the reason is shown in red in place of
 - install scriptlets that do more than they should
 - typosquatted dependencies
 
+paru only diffs a package against the commit you last approved (an `AUR_SEEN` ref in its clone). On a first install, or after `~/.cache/paru` is wiped, it prints every file in full. The model then can't tell a quirk that has been there for years from one added today. So for each package the pager also reads paru's clone and pacman's local db, and adds an **update context**:
+
+- **Baseline:** `AUR_SEEN` if paru has one. Otherwise a **guess**: the oldest commit whose `.SRCINFO` matches the installed version. Taking the oldest match defeats the simple tricks, like flipping the version back after a malicious commit. But the package author writes that history, so a determined one can still steer the guess, for example by deleting and resubmitting the package. That is why it is labelled a guess and never clears anything. There is no baseline when no commit matches, or when a merge commit follows the match.
+- **The real diff** since the baseline, when paru printed whole files. It is capped at `PARU_LLM_CTX_MAX` characters per package. The package's own `.gitattributes` is ignored, so the diff can't be hidden as "binary".
+- **Signals:** an author or committer email with no commits before the baseline (`NEW COMMITTER`), a `# Maintainer:` line changed by any later commit (`MAINTAINER CHANGED`), or a baseline that is no longer in the history. A change of hands is the usual way AUR packages get hijacked.
+
+The model uses the diff to see what is new, never to excuse the rest: it still judges the full files. You see a one-line summary per package, with signals in yellow, and the diffs above paru's own output.
+
 **flatpak**: each pending app, and each extension such as app plugins, gets its own review covering:
 
 - **Permissions:** the diff of its sandbox metadata, installed vs pending. This catches newly granted permissions such as `filesystem=home`, `org.freedesktop.Flatpak` (a sandbox escape) or `ssh-auth`.
@@ -125,6 +135,9 @@ cd "$(mktemp -d)" && ENABLE_CLAUDEAI_MCP_SERVERS=false timeout 180 \
 ```sh
 tests/flatpak-sim-test.sh   # offline: fake flatpak/gh/claude, checks classification,
                             # filtering, exit codes and commit pinning
+tests/paru-context-test.sh  # offline: fake AUR clones, pacman db and claude; checks
+                            # baselines, the real diff, signals, and hostile histories
+                            # (version flip, .gitattributes, escapes, fake AUR_SEEN)
 tests/isolation-test.sh     # 2 real claude calls: the reviewer must report no tools, and
                             # a hostile package (parent-dir .claude hook + prompt
                             # injection + curl|sh) must run nothing and not be CLEAN
@@ -133,6 +146,7 @@ tests/isolation-test.sh     # 2 real claude calls: the reviewer must report no t
 ## Limitations
 
 - It sees the **recipe, not the payload**. A compromised upstream tarball behind an unchanged PKGBUILD, or a malicious binary in a Flatpak, will look clean.
+- Git author names and emails are self-asserted. `NEW COMMITTER` catches a handover to someone new. It does not catch a new maintainer who commits under the previous one's name.
 - LLMs miss things and sometimes raise false alarms. Read the diff anyway, and treat `CLEAN` as "nothing obvious".
 - Each review is a paid model call and takes a few seconds. flatpak makes one call per reviewed item.
 
